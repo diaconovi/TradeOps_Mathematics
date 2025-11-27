@@ -2,15 +2,17 @@ from trade.modules.session import Session
 from trade.modules.commons import custom_datetime_serializer
 from trade.modules.trade_maths import TradeMaths
 from trade.modules.collector import Collector
+from trade.modules.trade_maths import ListTypes
 from flask import request, Blueprint, current_app
 from datetime import datetime, timedelta
 from datetime import time
+from operator import itemgetter
 import logging
 import requests
 import json
 
 log = logging.getLogger(__name__)
-bp = Blueprint('markets', __name__)
+bp = Blueprint('math', __name__)
 
 # Analize price data in given dates
 # analize by week and month not supported yet.
@@ -116,34 +118,108 @@ def top_risers():
         return json.dumps(risers_prices_list, default=custom_datetime_serializer)
     else:
         return 'Not a json body'
-    
+
+# Get winners in DB
+# Set today winners based on now top risers
 @bp.route('/math/winners', methods=['GET'])
-def winners():
+def get_winners():
+            
     if request.is_json:
-        markets = request.json
+        request_json = request.json
+        start_date = request_json['start_date']
+        end_date = request_json['end_date']
+        list_types = ListTypes.get_valid_values()
+        if 'listTypes' in request_json:
+            list_types = request_json['listTypes']
+
+        for list_type in list_types:
+            if not ListTypes.is_type_valid(list_type):
+                return json.dumps({'error': 'not valid listType', 'accepted_types': ListTypes.get_valid_values()})
+
+        date_format = "%Y-%m-%d"
+        try:
+            start_datetime = datetime.strptime(start_date, date_format)
+            end_datetime = datetime.strptime(end_date, date_format)
+        except ValueError as e:
+            return {'error': 'invalid date format, should recive YYYY-MM-DD'}
+
+        winners = TradeMaths.get_db_last_winner_day(start_datetime, end_datetime, list_types)
+        for winner in winners:
+            winner['winners'] = sorted(winner['winners'], key=itemgetter('profit_percent'), reverse = True)
+            winner.pop('_id')
+
+        return json.dumps(winners, default=custom_datetime_serializer)
+        
+    else:
+        return 'Not a json body'
+    
+# Set today winners based on now top risers
+@bp.route('/math/winners', methods=['POST'])
+def set_winners():
+    if request.is_json:
+        data = request.json
+        list_type = 'allMarkets'
+        markets = data['markets']
+        if 'listType' in data:
+            list_type = data['list_type']
+
+        if not ListTypes.is_type_valid(list_type):
+            return json.dumps({'error': 'not valid listType', 'accepted_types': ListTypes.get_valid_values()})
 
         time_now = datetime.now()
         yesterday = time_now - timedelta(days=1)
         start_of_yesterday = datetime.combine(yesterday.date(), time.min)
-        end_of_yesterday = datetime.combine(yesterday.date(), time.max)
-        last_day__winners = TradeMaths.get_db_last_winner(start_of_yesterday, end_of_yesterday)
+        last_day__winners = TradeMaths.get_db_day_winner(start_of_yesterday)
         log.debug(f'last day winner: {last_day__winners}')
         if len(last_day__winners) > 0: 
-            last_day__winners_list = last_day__winners['winners']
+            last_day_winners_list = last_day__winners['winners']
         else:
-            last_day__winners_list = []
+            last_day_winners_list = []
 
         day_winners = []
         day_losers = []
 
         for market in markets:
             epic = market['epic']
+            status = 'TRADEABLE'
             time_now = datetime.now()
             date_now = datetime.combine(time_now, time.min)
             timestamp_now = time_now.timestamp()
             timestamp_date = date_now.timestamp()
+            print(f'Analizing: {epic}')
             prices_list = Collector.get_prices(epic=epic, interval='DAY', from_timestamp=timestamp_date, to_timestamp=timestamp_now)
             price_analisys = TradeMaths.stats_prices(prices_list)
+            if not Collector.is_open(epic):
+                status = 'CLOSED'
+            instrument = {
+                'epic': epic,
+                'marketStatus': status,
+                'profit_percent': price_analisys['profit_percent'],
+                'close_bid': price_analisys['close_bid'],
+                'close_ask': price_analisys['close_ask']
+            }
+            if price_analisys['profit_percent'] > 2:
+                day_winners.append(instrument)
+            else:
+                day_losers.append(instrument)
+
+            for idx, last_winners in enumerate(last_day_winners_list):
+                if last_winners['epic'] == epic:
+                    last_day_winners_list.pop(idx)
+        print(last_day_winners_list)
+
+        for market in last_day_winners_list:
+            epic = market['epic']
+            status = 'TRADEABLE'
+            time_now = datetime.now()
+            date_now = datetime.combine(time_now, time.min)
+            timestamp_now = time_now.timestamp()
+            timestamp_date = date_now.timestamp()
+            print(f'Analizing: {epic}')
+            prices_list = Collector.get_prices(epic=epic, interval='DAY', from_timestamp=timestamp_date, to_timestamp=timestamp_now)
+            price_analisys = TradeMaths.stats_prices(prices_list)
+            if not Collector.is_open(epic):
+                status = 'CLOSED'
             instrument = {
                 'epic': epic,
                 'profit_percent': price_analisys['profit_percent'],
@@ -155,32 +231,19 @@ def winners():
             else:
                 day_losers.append(instrument)
 
-            for idx, last_winners in enumerate(last_day__winners_list):
-                if last_winners['epic'] == epic:
-                    last_day__winners_list.pop(idx)
-        print(last_day__winners_list)
-
-        for market in last_day__winners_list:
-            epic = market['epic']
-            time_now = datetime.now()
-            date_now = datetime.combine(time_now, time.min)
-            timestamp_now = time_now.timestamp()
-            timestamp_date = date_now.timestamp()
-            epic = market['epic']
-            prices_list = Collector.get_prices(epic=epic, interval='DAY', from_timestamp=timestamp_date, to_timestamp=timestamp_now)
-            price_analisys = TradeMaths.stats_prices(prices_list)
-            instrument = {
-                'epic': epic,
-                'profit_percent': price_analisys['profit_percent']
-            }
-            if price_analisys['profit_percent'] > 2:
-                day_winners.append(instrument)
-            else:
-                day_losers.append(instrument)
-
-        action = TradeMaths.store_winners(day_winners, day_losers)
+        action = TradeMaths.store_winners(list_type, day_winners, day_losers)
         return_json = action['json']
         return_json.pop('_id')
         return json.dumps(return_json, default=custom_datetime_serializer)
     else:
         return 'Not a json body'
+
+# get buy markets
+@bp.route('/math/buyers', methods=['POST'])    
+def get_buy_markets():
+    if request.is_json:
+        request_json = request.json
+        start_date = request_json['start_date']
+        max_markets = request_json['max_markets']
+
+        

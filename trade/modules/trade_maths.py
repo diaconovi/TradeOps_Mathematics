@@ -1,10 +1,32 @@
 from trade.modules.mongo_client import MongoDBClient
 from trade.modules.collector import Collector
 from datetime import datetime
+from datetime import time
 import numpy as np
+from operator import itemgetter
 from scipy.signal import find_peaks
 
 format_string = "%Y-%m-%dT%H:%M:%S"
+
+class ListTypes:
+    ALLMARKETS = 'allMarkets'
+    ONLYOPEN = 'onlyOpen'
+    ONLYCLOSE = 'onlyClose'
+
+    @classmethod
+    def get_valid_values(cls):
+        attributes = [ types for types in cls.__dict__ if not callable(getattr(cls, types)) and not types.startswith('__') ]
+        attr = [cls.__dict__[attr] for attr in attributes]
+        return attr
+
+    @classmethod
+    def is_type_valid(cls, class_type):
+        attributes = [ types for types in cls.__dict__ if not callable(getattr(cls, types)) and not types.startswith('__') ]
+        values = cls.__dict__
+        for attr in attributes:
+            if values[attr] == class_type:
+                return True
+        return False
 
 class TradeMaths:
     def get_db_prices(epic, start_datetime, end_datetime):
@@ -44,7 +66,82 @@ class TradeMaths:
         
         return top_list
 
-    def get_db_last_winner(start_datetime, end_datetime):
+    # maybe deprecate this one and change for get_db_day_winner?
+    def get_db_last_winner_day(start_datetime, end_datetime, list_type = ListTypes.get_valid_values()):
+        init_of_start_datetime = datetime.combine(start_datetime, time.min)
+        end_of_end_datetime = datetime.combine(end_datetime, time.max)
+
+        collection = 'winners'
+        query = [
+            {
+                '$match': {
+                    'createdAt': {
+                        '$gte': init_of_start_datetime,
+                        '$lt': end_of_end_datetime
+                    },
+                    'listType': { '$in': list_type }
+                }
+            },
+            {
+                '$sort': {
+                    'createdAt': 1
+                }
+            },
+            {
+                '$group': {
+                    '_id': {
+                        '$dateToString': {
+                            'format': '%Y-%m-%d',
+                            'date': '$createdAt'
+                        }
+                    },
+                    'lastDocument': {
+                        '$last': '$$ROOT'
+                    }
+                }
+            },
+            {
+                '$replaceRoot': {
+                    'newRoot': '$lastDocument'
+                }
+            },
+            {
+                '$sort': {
+                    'createdAt': 1
+                }
+            }
+        ]
+
+        market_db = MongoDBClient('MARKET_DB')
+        winners = market_db.aggregate(collection, query)
+        if len(winners) > 0:
+            return winners
+        else:
+            return []
+
+    # date format: yyyy-mm-dd
+    def get_db_day_winner(day_datetime):
+
+        start_of_day = datetime.combine(day_datetime, time.min)
+        end_of_yesterday = datetime.combine(day_datetime, time.max)
+        collection = 'winners'
+        query = {
+            'createdAt': {
+                '$gte': start_of_day,
+                '$lte': end_of_yesterday
+            }
+        }
+        market_db = MongoDBClient('MARKET_DB')
+        winners = market_db.find(collection, query)
+
+        if len(winners) > 0:
+            sorted_winners = sorted(winners, key=itemgetter('createdAt'), reverse = False)
+            return sorted_winners[-1]
+        else:
+            return []
+
+
+    def get_db_winners(start_datetime, end_datetime):
         collection = 'winners'
         query = {
             'createdAt': {
@@ -55,7 +152,7 @@ class TradeMaths:
         market_db = MongoDBClient('MARKET_DB')
         winners = market_db.find(collection, query)
         if len(winners) > 0:
-            return winners[-1]
+            return winners
         else:
             return []
 
@@ -137,11 +234,12 @@ class TradeMaths:
                     }
         return trade_data
 
-    def store_winners(winners_list, losers_list):
+    def store_winners(list_type, winners_list, losers_list):
         market_db = MongoDBClient('MARKET_DB')
         collection = 'winners'
         markets_dict = {
         "createdAt": datetime.now(), 
+        "listType": list_type,
         "winners": winners_list,
         "losers": losers_list
         }

@@ -1,6 +1,6 @@
 from trade.modules.session import Session
 from trade.modules.mongo_client import MongoDBClient
-from trade.controllers.markets_bp import bp as MarketsBp
+from trade.controllers.math_bp import bp as MathBp
 from flask import Flask, current_app
 import json
 import logging
@@ -29,7 +29,7 @@ def init_app():
         Session(current_app)
         MongoDBClient.set_client(current_app)
 
-    app.register_blueprint(MarketsBp)
+    app.register_blueprint(MathBp)
 
     @app.route("/")
     def main_route():
