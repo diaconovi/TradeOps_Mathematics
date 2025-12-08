@@ -1,11 +1,12 @@
 from trade.modules.session import Session
 from trade.modules.commons import custom_datetime_serializer
+from trade.modules.commons import get_weekday
 from trade.modules.trade_maths import TradeMaths
+from trade.modules.trade_analizer import TradeAnalizer
 from trade.modules.collector import Collector
 from trade.modules.trade_maths import ListTypes
 from flask import request, Blueprint, current_app
-from datetime import datetime, timedelta
-from datetime import time
+from datetime import datetime, timedelta, time
 from operator import itemgetter
 import logging
 import requests
@@ -156,20 +157,26 @@ def get_winners():
 # Set today winners based on now top risers
 @bp.route('/math/winners', methods=['POST'])
 def set_winners():
+
     if request.is_json:
         data = request.json
         list_type = 'allMarkets'
         markets = data['markets']
-        if 'listType' in data:
+        if 'list_type' in data:
             list_type = data['list_type']
 
         if not ListTypes.is_type_valid(list_type):
             return json.dumps({'error': 'not valid listType', 'accepted_types': ListTypes.get_valid_values()})
 
         time_now = datetime.now()
-        yesterday = time_now - timedelta(days=1)
+        weekday = time_now.weekday()
+        if weekday != 0: 
+            yesterday = time_now - timedelta(days=1)
+        else:
+            yesterday = time_now - timedelta(days=3)
+
         start_of_yesterday = datetime.combine(yesterday.date(), time.min)
-        last_day__winners = TradeMaths.get_db_day_winner(start_of_yesterday)
+        last_day__winners = TradeMaths.get_db_day_winner(start_of_yesterday, [list_type])
         log.debug(f'last day winner: {last_day__winners}')
         if len(last_day__winners) > 0: 
             last_day_winners_list = last_day__winners['winners']
@@ -239,11 +246,114 @@ def set_winners():
         return 'Not a json body'
 
 # get buy markets
-@bp.route('/math/buyers', methods=['POST'])    
+# date format yyyy-mm-dd
+@bp.route('/math/buys', methods=['GET'])    
 def get_buy_markets():
     if request.is_json:
         request_json = request.json
         start_date = request_json['start_date']
-        max_markets = request_json['max_markets']
-
+        opening_hour = request_json['opening_hour']
+        list_types = request_json['list_types']
+        max_profit_percent = request_json['max_profit_percent']
+        min_profit_percent = request_json['min_profit_percent']
         
+        days_analize = 7
+        min_steak = 3
+        max_steak = days_analize
+        if 'days_analize' in request_json:
+            min_steak = request_json['days_analize']
+
+        if 'min_steak' in request_json:
+            min_steak = request_json['min_steak']
+
+        if 'max_steak' in request_json:
+            max_steak = request_json['max_steak']
+
+        if max_steak < min_steak:
+            return 'max_steak its lower than min_steak'
+
+        date_format = "%Y-%m-%d"
+        end_datetime = datetime.now()
+        if 'end_date' in request_json:
+            end_date = request_json['end_date']
+            try:
+                end_datetime = datetime.strptime(end_date, date_format)
+            except ValueError as e:
+                return {'error': 'invalid date format, should recive YYYY-MM-DD'}
+
+        try:
+            start_datetime = datetime.strptime(start_date, date_format)
+        except ValueError as e:
+            return {'error': 'invalid date format, should recive YYYY-MM-DD'}
+        
+        weekday = get_weekday()
+        possible_buys = []
+        results = TradeAnalizer.analaize_winners(start_datetime=start_datetime, 
+                                                 end_datetime=end_datetime, 
+                                                 opening_hour=opening_hour, 
+                                                 list_types=list_types, 
+                                                 max_profit_percent=max_profit_percent, 
+                                                 weekday=weekday,
+                                                 days_analize = days_analize)
+
+        for result in results:
+            result['day_analize'] = TradeAnalizer.winner_days_stat_analize(result["per_day_stats"], profit_percent = min_profit_percent)
+
+        for result in results:
+            if result['day_analize']['steak'] >= min_steak and result['day_analize']['steak'] <= max_steak:
+                possible_buys.append(result)
+        
+
+        return json.dumps(possible_buys, default=custom_datetime_serializer)
+    else:
+        return 'Not a json body'
+
+# Recives a list of dicts with an "epic" key [{"epic": epic, ...}]
+@bp.route('/math/profits', methods=['GET'])    
+def verify_profit_markets():
+    if request.is_json:
+        request_json = request.json
+        markets = request_json['markets']
+        end_day = datetime.now()
+        day_date = end_day.date()
+        start_day = datetime.combine(day_date, time(0,0,0))
+        if 'date' in request_json:
+            date_format = "%Y-%m-%d"
+            date = datetime.strptime(request_json['date'], date_format).date()
+            if date != day_date:
+                start_day = datetime.combine(date, time(0,0,0))
+                end_day = start_day + timedelta(days=1) - timedelta(seconds=1)
+
+        profitables = []
+        lossers = []
+
+        print(end_day.timestamp())
+        print(start_day.timestamp())
+        for market in markets:
+            prices = Collector.get_prices(market["epic"],'DAY', start_day.timestamp(), end_day.timestamp())
+            stats = TradeMaths.stats_prices(prices)
+            stats["epic"] = market["epic"]
+            if stats['profit_percent'] > 1:
+                profitables.append(stats)
+            else:
+                lossers.append(stats)
+
+        total_markets = len(markets)
+        total_profitables = len(profitables)
+        total_lossers = len(lossers)
+        profit_ratio = total_profitables/total_markets 
+
+
+        results = {
+            'start_day':  start_day,
+            'total_markets': total_markets,
+            'total_profitables': total_profitables,
+            'total_lossers': total_lossers,
+            'profit_ratio': profit_ratio,
+            'profitables': profitables,
+            'lossers': lossers
+        }
+
+        return json.dumps(results, default=custom_datetime_serializer)
+    else:
+        return 'Not a json body'         

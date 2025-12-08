@@ -15,3 +15,8 @@ def iterate_days(start_datetime, end_datetime):
         while current_date <= end_datetime:
             yield current_date
             current_date += timedelta(days=1)
+
+def get_weekday():
+    datetime_now = datetime.now()
+    weekday_names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    return weekday_names[datetime_now.weekday()]

@@ -120,7 +120,7 @@ class TradeMaths:
             return []
 
     # date format: yyyy-mm-dd
-    def get_db_day_winner(day_datetime):
+    def get_db_day_winner(day_datetime, list_type):
 
         start_of_day = datetime.combine(day_datetime, time.min)
         end_of_yesterday = datetime.combine(day_datetime, time.max)
@@ -129,7 +129,8 @@ class TradeMaths:
             'createdAt': {
                 '$gte': start_of_day,
                 '$lte': end_of_yesterday
-            }
+            },
+            'listType': { '$in': list_type }
         }
         market_db = MongoDBClient('MARKET_DB')
         winners = market_db.find(collection, query)
@@ -157,10 +158,7 @@ class TradeMaths:
             return []
 
     def stats_prices(prices_list, traces = False):
-        list_len = len(prices_list)
         total_peaks = 3
-        if list_len < 3:
-            total_peaks = list_len
         bids_open = []
         bids_close = []
         bids_high = []
@@ -171,6 +169,7 @@ class TradeMaths:
         asks_low = []
         times = []
         peak_bids = []
+        peak_history = []
 
         for doc in prices_list:
             time = datetime.strptime(doc['snapshotTimeUTC'],format_string)
@@ -182,26 +181,30 @@ class TradeMaths:
             asks_open.append(doc['openPrice']['ask'])
             asks_close.append(doc['closePrice']['ask'])
             asks_high.append(doc['highPrice']['ask'])
-            asks_low.append(doc['lowPrice']['ask'])    
+            asks_low.append(doc['lowPrice']['ask'])  
+
         
         data = np.array(bids_high)
         peaks, _ = find_peaks(data)
 
         for peak in peaks:
             peak_bids.append(bids_high[peak])
+            peak_history.append({"time": times[peak], "peak_value": bids_high[peak]})
 
         open_bid = bids_open[0]
         close_bid = bids_close[-1]
         close_bid_high = bids_high[-1]
         open_ask = asks_open[0]
         close_ask = asks_close[-1]
-
-        if total_peaks >= 3:
+        
+        if len(peaks) >= total_peaks:
             high_peaks = sorted(peak_bids, reverse=True)[:total_peaks]
             higher_peak = sorted(peak_bids, reverse=True)[0]
+            high_peak_history = sorted(peak_history, key=itemgetter('time'))[:total_peaks]
         else:
             high_peaks = None
             higher_peak = close_bid_high
+            high_peak_history = None
 
         max_profit = round(higher_peak - open_ask, 2)
         profit_percent = round(max_profit/open_ask*100,2)
@@ -215,6 +218,7 @@ class TradeMaths:
             'close_ask': close_ask,
             'high_peaks': high_peaks,
             'higher_peak': higher_peak,
+            'high_peak_history': high_peak_history,
             'max_profit': max_profit,
             'profit_percent': profit_percent
             }
@@ -230,7 +234,8 @@ class TradeMaths:
                     'asks_close': asks_close,
                     'asks_high': asks_high,
                     'asks_low': asks_low,
-                    'peak_bids': peak_bids
+                    'peak_bids': peak_bids,
+                    'peak_history': peak_history
                     }
         return trade_data
 
@@ -246,3 +251,18 @@ class TradeMaths:
 
         return_json = market_db.insert_one(markets_dict, collection)
         return return_json
+    
+    def get_days_status(epic, start_datetime, end_datetime):
+        stats = []
+
+        start_timestamp = start_datetime.timestamp()
+        end_timestamp = end_datetime.timestamp()
+        prices = Collector.get_prices(epic, 'DAY',start_timestamp, end_timestamp)
+        
+        for price in prices:
+            stat = TradeMaths.stats_prices([price])
+            stat["snapshotTimeUTC"] = price["snapshotTimeUTC"]
+            stats.append(stat)
+        
+        return stats
+

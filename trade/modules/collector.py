@@ -37,7 +37,7 @@ class Collector:
         log.debug(f'Endpoint: {collector_endpoint}')
         log.debug(f'Headers: {headers}')
         log.debug(f'parameters: {body}')
-        api_request = requests.post(collector_endpoint, headers=headers, json=body)
+        api_request = requests.get(collector_endpoint, headers=headers, json=body)
         if api_request.status_code == 200:
             request_json = api_request.json()
 
@@ -115,7 +115,7 @@ class Collector:
                 close_datetime = datetime.combine(date_now, close_time)
 
                 if (close_datetime < open_datetime):
-                    close_datetime += close_datetime + timedelta(days=1)
+                    close_datetime +=  timedelta(days=1)
 
                 print (open_datetime)
                 print (close_datetime)
